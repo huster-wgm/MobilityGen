@@ -31,7 +31,7 @@ class Sensor(Module):
 
     def build(self, prim_path: str):
         raise NotImplementedError
-    
+
     def attach(self, prim_path: str):
         raise NotImplementedError
 
@@ -39,9 +39,9 @@ class Sensor(Module):
 class Camera(Sensor):
 
     def __init__(self,
-            prim_path: str,
-            resolution: Tuple[int, int]
-        ):
+                 prim_path: str,
+                 resolution: Tuple[int, int]
+                 ):
 
         self._prim_path = prim_path
         self._resolution = resolution
@@ -64,7 +64,7 @@ class Camera(Sensor):
         self.orientation = Buffer()
 
     def enable_rendering(self):
-        
+
         self._render_product = rep.create.render_product(
             self._prim_path,
             self._resolution,
@@ -74,11 +74,11 @@ class Camera(Sensor):
     def disable_rendering(self):
         if self._render_product is None:
             return
-        
+
         if self._rgb_annotator is not None:
             self._rgb_annotator.detach()
             self._rgb_annotator = None
-        
+
         if self._segmentation_annotator is not None:
             self._segmentation_annotator.detach()
             self._segmentation_annotator = None
@@ -89,7 +89,7 @@ class Camera(Sensor):
 
         self._render_product.destroy()
         self._render_product = None
-    
+
     def enable_rgb_rendering(self):
         if self._render_product is None:
             self.enable_rendering()
@@ -165,17 +165,70 @@ class Camera(Sensor):
         if self._normals_annotator is not None:
             data = self._normals_annotator.get_data()
             self.normals_image.set_value(data)
-            
+
         position, orientation = self._xform_prim.get_world_pose()
         self.position.set_value(position)
         self.orientation.set_value(orientation)
-        
+
         super().update_state()
 
 
-#=========================================================
+class Lidar(Sensor):
+    def __init__(self,
+                 prim_path: str,
+                 point_cloud_resolution: int,
+                 max_distance: float = 100.0,
+                 horizontal_fov: float = 360.0,
+                 vertical_fov: float = 40.0
+                 ):
+        self._prim_path = prim_path
+        self._point_cloud_resolution = point_cloud_resolution
+        self._max_distance = max_distance
+        self._horizontal_fov = horizontal_fov
+        self._vertical_fov = vertical_fov
+        self._lidar_sensor = None
+        self._xform_prim = XFormPrim(self._prim_path)
+
+        self.point_cloud = Buffer(tags=["point_cloud"])
+        self.position = Buffer()
+        self.orientation = Buffer()
+
+    def enable(self):
+        if self._lidar_sensor is not None:
+            return
+        # 创建Lidar传感器
+        from omni.isaac.sensor import LidarRtx
+        self._lidar_sensor = LidarRtx(prim_path=self._prim_path)
+        self._lidar_sensor.initialize()
+        self._lidar_sensor.set_properties(
+            horizontal_fov=self._horizontal_fov,
+            vertical_fov=self._vertical_fov,
+            max_distance=self._max_distance,
+            resolution=self._point_cloud_resolution
+        )
+
+    def disable(self):
+        if self._lidar_sensor is None:
+            return
+        self._lidar_sensor.cleanup()
+        self._lidar_sensor = None
+
+    def update_state(self):
+        if self._lidar_sensor is None:
+            return
+        # 获取点云数据
+        point_cloud = self._lidar_sensor.get_current_frame()
+        self.point_cloud.set_value(point_cloud)
+
+        position, orientation = self._xform_prim.get_world_pose()
+        self.position.set_value(position)
+        self.orientation.set_value(orientation)
+        super().update_state()
+
+
+# =========================================================
 #  FINAL CLASSES
-#=========================================================
+# =========================================================
 
 
 class HawkCamera(Sensor):
@@ -185,16 +238,16 @@ class HawkCamera(Sensor):
     left_camera_path: str = "left/camera_left"
     right_camera_path: str = "right/camera_right"
 
-    def __init__(self, 
-            left: Camera, 
-            right: Camera
-        ):
+    def __init__(self,
+                 left: Camera,
+                 right: Camera
+                 ):
         self.left = left
         self.right = right
-    
+
     @classmethod
     def build(cls, prim_path: str) -> "HawkCamera":
-        
+
         stage = get_stage()
 
         stage_add_usd_ref(
@@ -204,11 +257,58 @@ class HawkCamera(Sensor):
         )
 
         return cls.attach(prim_path)
-    
+
     @classmethod
     def attach(cls, prim_path: str) -> "HawkCamera":
-        
-        left_camera = Camera(os.path.join(prim_path, cls.left_camera_path), cls.resolution)
-        right_camera = Camera(os.path.join(prim_path, cls.right_camera_path), cls.resolution)
+
+        left_camera = Camera(os.path.join(
+            prim_path, cls.left_camera_path), cls.resolution)
+        right_camera = Camera(os.path.join(
+            prim_path, cls.right_camera_path), cls.resolution)
 
         return HawkCamera(left_camera, right_camera)
+
+
+class HesaiXT32(Lidar):
+    """HESAI XT-32 LiDAR sensor implementation"""
+    usd_url: str = "/media/go-hiroaki/WORK/Robotics/Sim/Assets/Isaac/4.5/Isaac/Sensors/HESAI/XT-32.usd"
+
+    # XT-32 specific parameters (typical values for 32-channel LiDAR)
+    channels: int = 32
+    max_distance: float = 120.0  # meters
+    min_distance: float = 0.1  # meters
+    horizontal_fov: float = 360.0  # degrees
+    vertical_fov: float = 25.0  # degrees
+    rotation_frequency: float = 10.0  # Hz
+    point_cloud_resolution: int = 200000  # points per second
+
+    @classmethod
+    def build(cls, prim_path: str) -> "HesaiXT32":
+        """Builds HESAI XT-32 LiDAR by loading USD asset and initializing sensor"""
+        stage = get_stage()
+
+        # Load HESAI XT-32 USD asset
+        stage_add_usd_ref(
+            prim_path,
+            cls.usd_url
+        )
+
+        # Initialize LiDAR with XT-32 specific parameters
+        lidar = cls(
+            prim_path=prim_path,
+            point_cloud_resolution=cls.point_cloud_resolution,
+            max_distance=cls.max_distance,
+            horizontal_fov=cls.horizontal_fov,
+            vertical_fov=cls.vertical_fov
+        )
+        lidar.enable()
+        return lidar
+
+    def update_state(self):
+        super().update_state()
+        # Add XT-32 specific data processing if needed
+        if self._lidar_sensor is not None:
+            # Example: Get intensity data if supported by the sensor
+            # intensity = self._lidar_sensor.get_intensity_data()
+            # self.intensity_data.set_value(intensity)
+            pass
